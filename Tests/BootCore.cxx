@@ -1,8 +1,12 @@
 #include <Tez/Core/Array.hxx>
 #include <Tez/Core/EventSystem.hxx>
+#include <Tez/Core/FixedString.hxx>
+#include <Tez/Core/SimpleString.hxx>
+#include <Tez/Core/String.hxx>
 #include <Tez/ECS/World.hxx>
 #include <cstdio>
 #include <string>
+#include <type_traits>
 
 using namespace Tez;
 
@@ -33,16 +37,34 @@ struct Payload : IComponent
 
 void CheckMemory()
 {
-    Chunk chunk(1024);
+    Chunk chunk(1 << 16);
     const Handle<int> first = chunk.AllocateHandle<int>();
     *first.Get()            = 42;
-    chunk.AllocateHandle<char>(1 << 20);
-    Check(*first.Get() == 42, "handles stay valid when a chunk grows");
+    const RawHandle raw     = chunk.AllocateRaw(64);
+    *raw.Get()              = Byte{7};
 
-    const RawHandle raw = chunk.AllocateRaw(64);
-    *raw.Get()          = Byte{7};
+#ifdef TEZ_ALLOW_MEMORY_CHUNK_RESIZE
+    chunk.AllocateHandle<char>(1 << 20);
     chunk.AllocateRaw(1 << 20);
-    Check(*raw.Get() == Byte{7}, "raw handles stay valid when the arena grows");
+#endif
+    Check(*first.Get() == 42 && *raw.Get() == Byte{7}, "handles stay valid when a chunk grows");
+}
+
+void CheckStrings()
+{
+    static_assert(std::is_trivially_copyable_v<FixedString<8>>);
+    const FixedString<8> fixed = "crab";
+    Check(fixed == "crab" && fixed.Size() == 4, "FixedString");
+
+    SimpleString simple = "hello";
+    for (int i = 0; i < 10; ++i) simple.Append(simple.View().substr(0, 5));
+    Check(simple.Size() == 55 && simple.View().ends_with("hellohello"), "SimpleString, adding its own text");
+
+    /// One character each of 1, 2, 3 and 4 UTF-8 bytes.
+    const String text(u"a\u00E9\u0939\U0001F980");
+    Check(text == "a\xC3\xA9\xE0\xA4\xB9\xF0\x9F\xA6\x80" && text.Length() == 4 && String(text.ToUtf16()) == text,
+          "String, UTF-8 and UTF-16 both ways");
+    Check(String("\xC0\x80") == "\xEF\xBF\xBD\xEF\xBF\xBD", "String replaces malformed UTF-8");
 }
 
 void CheckArray()
@@ -87,6 +109,7 @@ void CheckEcs()
 int main()
 {
     CheckMemory();
+    CheckStrings();
     CheckArray();
     CheckEvents();
     CheckEcs();

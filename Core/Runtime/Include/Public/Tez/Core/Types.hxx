@@ -67,7 +67,11 @@ using Float128 = std::float128_t;
 template <typename T>
 constexpr std::string_view NameOf()
 {
-#if defined(__clang__) || defined(__GNUC__)
+#if defined(__clang__)
+    std::string_view name   = TEZ_FUNC_SIG;
+    std::string_view prefix = "[T = ";
+    std::string_view suffix = "]";
+#elif defined(__GNUC__)
     std::string_view name   = TEZ_FUNC_SIG;
     std::string_view prefix = "[with T = ";
     std::string_view suffix = ";";

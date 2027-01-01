@@ -1,14 +1,48 @@
+#include <Tez/Core/Log.hxx>
 #include <Tez/Core/Memory.hxx>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
+#include <format>
 #include <iterator>
 #include <mutex>
 
 namespace Tez
 {
 
-Chunk::Chunk(size_t capacity)
-    : _capacity(capacity)
+namespace
+{
+
+/// Call these with no chunk lock held: a log channel may allocate from the same chunk.
+
+#ifdef TEZ_ALLOW_MEMORY_CHUNK_RESIZE
+void WarnGrown(std::string_view name, size_t oldCapacity, size_t newCapacity)
+{
+    LogSystem::GetInstance().Log(
+        std::format("Memory chunk '{}' grew from {} to {} bytes. Raise its "
+                    "MemTagRules::initialBlockSize; builds without "
+                    "TEZ_ALLOW_MEMORY_CHUNK_RESIZE crash here.",
+                    name, oldCapacity, newCapacity),
+        LogType::WARNING);
+}
+#else
+/// Not an assert macro: this must stop the application even with asserts disabled.
+[[noreturn]] void StopOnGrowth(std::string_view name, size_t capacity)
+{
+    LogSystem::GetInstance().Log(
+        std::format("Memory chunk '{}' is full at {} bytes and may not grow. Raise its "
+                    "MemTagRules::initialBlockSize, or define TEZ_ALLOW_MEMORY_CHUNK_RESIZE.",
+                    name, capacity),
+        LogType::ASSERT);
+    std::abort();
+}
+#endif
+
+} // namespace
+
+Chunk::Chunk(size_t capacity, std::string_view name)
+    : _name(name)
+    , _capacity(capacity)
     , _offset(0)
     , _rawInitialSize(capacity)
 #ifdef TEZ_ENABLE_MEMORY_STATS
@@ -29,7 +63,9 @@ void Chunk::Resize(size_t newCapacity)
     std::unique_lock lock(_bufferMutex);
 
     if (newCapacity <= _capacity) return;
+    const size_t oldCapacity = _capacity;
 
+#ifdef TEZ_ALLOW_MEMORY_CHUNK_RESIZE
     uint8_t* newBuffer  = new uint8_t[newCapacity];
     size_t currentUsage = _offset.load(std::memory_order_relaxed);
 
@@ -38,6 +74,13 @@ void Chunk::Resize(size_t newCapacity)
 
     _buffer   = newBuffer;
     _capacity = newCapacity;
+
+    lock.unlock();
+    WarnGrown(_name, oldCapacity, newCapacity);
+#else
+    lock.unlock();
+    StopOnGrowth(_name, oldCapacity);
+#endif
 }
 
 void Chunk::Reset()
@@ -83,6 +126,7 @@ RawHandle Chunk::AllocateRaw(size_t size, size_t alignment)
         _rawFreeList.push_back({0, _rawCapacity});
     }
 
+    [[maybe_unused]] size_t grownFrom = 0;
     while (true)
     {
         for (auto it = _rawFreeList.begin(); it != _rawFreeList.end(); ++it)
@@ -98,10 +142,25 @@ RawHandle Chunk::AllocateRaw(size_t size, size_t alignment)
 #ifdef TEZ_ENABLE_MEMORY_STATS
             _rawAllocated.fetch_add(size, std::memory_order_relaxed);
 #endif
+#ifdef TEZ_ALLOW_MEMORY_CHUNK_RESIZE
+            if (grownFrom != 0)
+            {
+                const size_t grownTo = _rawCapacity;
+                lock.unlock();
+                WarnGrown(_name, grownFrom, grownTo);
+            }
+#endif
             return RawHandle{this, alignedOffset, size};
         }
 
-        GrowRaw(std::max(_rawCapacity * 2, size + alignment));
+#ifdef TEZ_ALLOW_MEMORY_CHUNK_RESIZE
+        if (grownFrom == 0) grownFrom = _rawCapacity;
+        GrowRaw(std::max(_rawCapacity * 2, _rawCapacity + size + alignment));
+#else
+        const size_t capacity = _rawCapacity;
+        lock.unlock();
+        StopOnGrowth(_name, capacity);
+#endif
     }
 }
 

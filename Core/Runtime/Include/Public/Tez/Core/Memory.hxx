@@ -10,6 +10,7 @@
 #include <mutex>
 #include <new>
 #include <shared_mutex>
+#include <string_view>
 #include <unordered_map>
 
 namespace Tez
@@ -142,8 +143,9 @@ public:
     ///
     /// @brief Initializes the chunk with an initial byte capacity.
     /// @param capacity The initial capacity in bytes.
+    /// @param name Shown in log messages. Must outlive the chunk.
     ///
-    explicit Chunk(size_t capacity);
+    explicit Chunk(size_t capacity, std::string_view name = "unnamed");
 
     ///
     /// @brief Destroys the chunk and frees the underlying buffer.
@@ -213,6 +215,9 @@ public:
 
     ///
     /// @brief Resizes the underlying buffer, moving existing data to the new block safely.
+    /// @note Chunks are meant to be sized up front through MemTagRules. Growing logs a
+    ///       warning when TEZ_ALLOW_MEMORY_CHUNK_RESIZE is defined (always the case in
+    ///       debug builds) and terminates the application otherwise.
     /// @param newCapacity The new capacity in bytes.
     ///
     void Resize(size_t newCapacity);
@@ -260,6 +265,7 @@ private:
     ///
     size_t AlignForward(size_t currentOffset, size_t alignment) const;
 
+    std::string_view _name;
     mutable std::shared_mutex _bufferMutex;
     uint8_t* _buffer = nullptr;
     size_t _capacity;
@@ -346,7 +352,7 @@ public:
         if (auto it = _chunks.find(typeIdx); it != _chunks.end()) { return it->second.get(); }
 
         size_t capacity = MemTagRules<Tag>::initialBlockSize;
-        auto newChunk   = std::make_unique<Chunk>(capacity);
+        auto newChunk   = std::make_unique<Chunk>(capacity, NameOf<Tag>());
         Chunk* chunkPtr = newChunk.get();
 
         _chunks[typeIdx] = std::move(newChunk);
