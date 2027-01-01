@@ -16,6 +16,7 @@ constexpr char const* kValidationLayer = "VK_LAYER_KHRONOS_validation";
 
 constexpr char const* kPlatformSurfaceExtensions[] =
 {
+    "VK_KHR_win32_surface",
     "VK_KHR_xcb_surface",
     "VK_KHR_xlib_surface",
     "VK_KHR_wayland_surface",

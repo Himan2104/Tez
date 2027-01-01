@@ -16,7 +16,7 @@ tez_lib_target(Render
     PUBLIC_DEPENDENCIES
         Tez::Core
         Tez::ECS
-        vulkan
+        Vulkan::Vulkan
 )
 
 # The public Systems.hxx uses GLM swizzle members (.xyz()); GLM keeps them
