@@ -78,8 +78,8 @@ struct CameraData
 
 ///
 /// @brief Dense, sorted, frame-scoped snapshot of everything the frame will draw.
-/// @note Written by SceneBuildSystem, read by RenderSystem. Element types live in
-///       the MemTagRenderFrame chunk, reclaimed at the end of the frame.
+/// @note Written by SceneBuildSystem, read by RenderSystem. The arrays outlive
+///       a frame and keep their capacity, so they must not use per-frame memory.
 ///
 struct SceneSnapshot
 {
@@ -89,8 +89,7 @@ struct SceneSnapshot
     CameraData                   camera{};
 
     ///
-    /// @brief Drops all frame data (counts to zero; storage is reclaimed by the
-    ///        frame chunk reset, not here).
+    /// @brief Drops all frame data (counts to zero; capacity is kept).
     ///
     void Reset()
     {
@@ -102,24 +101,3 @@ struct SceneSnapshot
 };
 
 } // namespace Tez::Render
-
-///
-/// @brief Routes per-frame snapshot payloads into the frame-scoped render chunk.
-///
-template <>
-struct Tez::MemTag<Tez::Render::InstanceRecord>
-{
-    using Type = Tez::Render::MemTagRenderFrame;
-};
-
-template <>
-struct Tez::MemTag<Tez::Render::DrawBatch>
-{
-    using Type = Tez::Render::MemTagRenderFrame;
-};
-
-template <>
-struct Tez::MemTag<Tez::Render::LightData>
-{
-    using Type = Tez::Render::MemTagRenderFrame;
-};

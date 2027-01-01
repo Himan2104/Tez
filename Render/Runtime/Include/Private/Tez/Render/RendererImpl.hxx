@@ -61,7 +61,6 @@ struct FrameData
 {
     VkFence    fence{VK_NULL_HANDLE};
     VkSemaphore imageAvailable{VK_NULL_HANDLE};
-    VkSemaphore renderFinished{VK_NULL_HANDLE};
 };
 
 ///
@@ -191,9 +190,9 @@ private:
 
     Vec2u       QuerySurfaceExtent() const;
     PipelineKey PipelineKeyFor(RenderFlag flags) const;
-    void        GrowInstanceBuffer(SizeT requiredCount);
-    void        UploadFrameData(const SceneSnapshot& scene);
-    VkDeviceMemory AllocateMemory(VkDeviceSize size, VkMemoryPropertyFlags properties);
+    void        GrowInstanceBuffer(UInt32 frame, SizeT requiredCount);
+    void        UploadFrameData(UInt32 frame, const SceneSnapshot& scene);
+    VkDeviceMemory AllocateMemory(const VkMemoryRequirements& requirements, VkMemoryPropertyFlags properties);
     VkResult     CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                               VkMemoryPropertyFlags properties, VkBuffer& outBuffer,
                               VkDeviceMemory& outMemory);
@@ -211,6 +210,8 @@ private:
     std::vector<VkImageView>   _imageViews;
     std::vector<VkImage>       _swapchainImages;
     std::vector<VkFramebuffer> _framebuffers;
+    /// One per swapchain image: presentation may still hold it after the frame fence signals.
+    std::vector<VkSemaphore>   _renderFinished;
     VkRenderPass    _renderPass{VK_NULL_HANDLE};
     VkFormat        _depthFormat{VK_FORMAT_UNDEFINED};
     VkImage         _depthImage{VK_NULL_HANDLE};
@@ -221,16 +222,17 @@ private:
     VkDescriptorSetLayout _descriptorSetLayout{VK_NULL_HANDLE};
     std::array<VkPipeline, 4> _pipelines{};
 
-    VkBuffer       _instanceBuffer{VK_NULL_HANDLE};
-    VkDeviceMemory _instanceMemory{VK_NULL_HANDLE};
-    SizeT          _instanceCapacity{0}; /// in 64-byte matrices
-    VkBuffer       _cameraBuffer{VK_NULL_HANDLE};
-    VkDeviceMemory _cameraMemory{VK_NULL_HANDLE};
-    VkBuffer       _lightBuffer{VK_NULL_HANDLE};
-    VkDeviceMemory _lightMemory{VK_NULL_HANDLE};
+    /// Everything the CPU rewrites each frame exists once per frame in flight.
+    std::array<VkBuffer, kInFlightFrames> _instanceBuffer{};
+    std::array<VkDeviceMemory, kInFlightFrames> _instanceMemory{};
+    std::array<SizeT, kInFlightFrames> _instanceCapacity{}; /// in 64-byte matrices
+    std::array<VkBuffer, kInFlightFrames> _cameraBuffer{};
+    std::array<VkDeviceMemory, kInFlightFrames> _cameraMemory{};
+    std::array<VkBuffer, kInFlightFrames> _lightBuffer{};
+    std::array<VkDeviceMemory, kInFlightFrames> _lightMemory{};
 
     VkDescriptorPool _descriptorPool{VK_NULL_HANDLE};
-    VkDescriptorSet  _descriptorSet{VK_NULL_HANDLE};
+    std::array<VkDescriptorSet, kInFlightFrames> _descriptorSets{};
 
     VkCommandPool                              _commandPool{VK_NULL_HANDLE};
     std::array<VkCommandBuffer, kInFlightFrames> _commandBuffers{};

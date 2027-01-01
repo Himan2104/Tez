@@ -82,8 +82,18 @@ void VulkanClientApplication::OnCreate()
     camera.active             = true;
     camera.position           = Vec3f(0.0f, 1.0f, 3.5f);
 
+    UpdateCamera(camera);
+
+    const Entity lightEntity = world.CreateEntity();
+    Render::Light& light     = world.AddComponent<Render::Light>(lightEntity);
+    light.type              = Render::Light::Type::Directional;
+    light.direction         = Normalize(Vec3f(-0.4f, -1.0f, -0.3f));
+}
+
+void VulkanClientApplication::UpdateCamera(Render::Camera& camera)
+{
     /// Plain float at the glm boundary: Float32 is __float32 on this toolchain.
-    const Vec2u extent = renderer.GetFrameExtent();
+    const Vec2u extent = GetRenderer().GetFrameExtent();
     const float aspect =
         extent.y > 0 ? static_cast<float>(extent.x) / static_cast<float>(extent.y) : 1.0f;
 
@@ -92,15 +102,12 @@ void VulkanClientApplication::OnCreate()
     /// [-1, 1], so fold the z row into the w row: z' = 0.5 * (z + w).
     projection[2][2] = 0.5f * (projection[2][2] + projection[2][3]);
     projection[3][2] *= 0.5f;
+    /// Vulkan clip space has Y pointing down.
+    projection[1][1] *= -1.0f;
 
     camera.projection = projection;
     camera.view     = LookAt(camera.position, Vec3f(0.0f, 0.0f, 0.0f), Vec3f(0.0f, 1.0f, 0.0f));
     camera.viewProj = projection * camera.view;
-
-    const Entity lightEntity = world.CreateEntity();
-    Render::Light& light     = world.AddComponent<Render::Light>(lightEntity);
-    light.type              = Render::Light::Type::Directional;
-    light.direction         = Normalize(Vec3f(-0.4f, -1.0f, -0.3f));
 }
 
 void VulkanClientApplication::OnFrame(Float32 deltaTime)
@@ -112,6 +119,10 @@ void VulkanClientApplication::OnFrame(Float32 deltaTime)
             transform.rotation   = spin * transform.rotation;
             transform.worldDirty = true;
         });
+
+    /// The aspect ratio follows the window.
+    GetWorld().ForEachComponent<Render::Camera>([this](Entity, Render::Camera& camera)
+                                                { UpdateCamera(camera); });
 }
 
 } // namespace Tez

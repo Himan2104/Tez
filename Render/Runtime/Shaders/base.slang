@@ -71,7 +71,7 @@ struct VertexInput
     [vk::location(0)] float3 position;
     [vk::location(1)] float3 normal;
     [vk::location(2)] float2 uv;
-    int instanceId : SV_InstanceID;
+    uint instanceId : SV_VulkanInstanceID;
 };
 
 struct VertexOutput

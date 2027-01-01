@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Tez/Application/IApplication.hxx>
+#include <Tez/Render/Components.hxx>
 
 namespace Tez
 {
@@ -17,6 +18,12 @@ public:
     void OnCreate() override;
 
     void OnFrame(Float32 deltaTime) override;
+
+private:
+    ///
+    /// @brief Rebuilds the camera matrices for the current frame extent.
+    ///
+    void UpdateCamera(Render::Camera& camera);
 };
 
 } // namespace Tez

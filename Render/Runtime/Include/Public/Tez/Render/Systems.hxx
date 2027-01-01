@@ -155,25 +155,28 @@ struct SceneBuildSystem : System<SceneBuildSystem>
             const SizeT n        = scene.instances.Size();
             const Vec3f camPos   = scene.camera.position;
 
-            auto distanceToCamera = [data, camPos](SizeT i)
-            { return Length(data[i].data.model[3].xyz() - camPos); };
+            auto distanceToCamera = [camPos](const InstanceRecord& r)
+            { return Length(Vec3f(r.data.model[3]) - camPos); };
 
             std::sort(data, data + n,
                       [&](const InstanceRecord& a, const InstanceRecord& b)
                       {
-                          const SizeT ia = static_cast<SizeT>(&a - data);
-                          const SizeT ib = static_cast<SizeT>(&b - data);
-
                           const Bool aOpaque = Contains(a.data.flags, RenderFlag::Opaque);
                           const Bool bOpaque = Contains(b.data.flags, RenderFlag::Opaque);
                           if (aOpaque != bOpaque) return aOpaque;
+                          if (!aOpaque)
+                          {
+                              /// Blending needs back-to-front order across all meshes.
+                              const auto da = distanceToCamera(a);
+                              const auto db = distanceToCamera(b);
+                              if (da != db) return da > db;
+                          }
                           if (a.data.meshId != b.data.meshId) return a.data.meshId < b.data.meshId;
                           if (a.data.materialId != b.data.materialId)
                               return a.data.materialId < b.data.materialId;
                           if (a.firstIndex != b.firstIndex) return a.firstIndex < b.firstIndex;
                           if (a.indexCount != b.indexCount) return a.indexCount < b.indexCount;
-                          if (!aOpaque) return distanceToCamera(ia) > distanceToCamera(ib);
-                          return ia < ib;
+                          return a.entity < b.entity;
                       });
         }
 

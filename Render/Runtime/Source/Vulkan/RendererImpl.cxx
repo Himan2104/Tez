@@ -85,33 +85,23 @@ void RendererImpl::DestroyFrameResources()
     {
         vkDestroyDescriptorPool(device, _descriptorPool, nullptr);
         _descriptorPool = VK_NULL_HANDLE;
-        _descriptorSet  = VK_NULL_HANDLE;
+        _descriptorSets = {};
     }
 
     DestroyAssetTables();
 
-    if (_instanceBuffer != VK_NULL_HANDLE)
+    for (SizeT i = 0; i < kInFlightFrames; ++i)
     {
-        vkDestroyBuffer(device, _instanceBuffer, nullptr);
-        vkFreeMemory(device, _instanceMemory, nullptr);
-        _instanceBuffer = VK_NULL_HANDLE;
-        _instanceMemory = VK_NULL_HANDLE;
-        _instanceCapacity = 0;
+        vkDestroyBuffer(device, _instanceBuffer[i], nullptr);
+        vkFreeMemory(device, _instanceMemory[i], nullptr);
+        vkDestroyBuffer(device, _cameraBuffer[i], nullptr);
+        vkFreeMemory(device, _cameraMemory[i], nullptr);
+        vkDestroyBuffer(device, _lightBuffer[i], nullptr);
+        vkFreeMemory(device, _lightMemory[i], nullptr);
     }
-    if (_cameraBuffer != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(device, _cameraBuffer, nullptr);
-        vkFreeMemory(device, _cameraMemory, nullptr);
-        _cameraBuffer = VK_NULL_HANDLE;
-        _cameraMemory = VK_NULL_HANDLE;
-    }
-    if (_lightBuffer != VK_NULL_HANDLE)
-    {
-        vkDestroyBuffer(device, _lightBuffer, nullptr);
-        vkFreeMemory(device, _lightMemory, nullptr);
-        _lightBuffer = VK_NULL_HANDLE;
-        _lightMemory = VK_NULL_HANDLE;
-    }
+    _instanceBuffer = {}; _instanceMemory = {}; _instanceCapacity = {};
+    _cameraBuffer = {}; _cameraMemory = {};
+    _lightBuffer = {}; _lightMemory = {};
 
     for (VkPipeline pipeline : _pipelines)
         if (pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, pipeline, nullptr);
@@ -141,7 +131,6 @@ void RendererImpl::DestroyFrameResources()
     {
         if (frame.fence != VK_NULL_HANDLE) vkDestroyFence(device, frame.fence, nullptr);
         if (frame.imageAvailable != VK_NULL_HANDLE) vkDestroySemaphore(device, frame.imageAvailable, nullptr);
-        if (frame.renderFinished != VK_NULL_HANDLE) vkDestroySemaphore(device, frame.renderFinished, nullptr);
     }
     _frames = {};
 
@@ -196,13 +185,14 @@ void RendererImpl::RenderFrame(const SceneSnapshot& scene)
         return;
     }
     TEZ_VK_CHECK(waitResult);
-    TEZ_VK_CHECK(vkResetFences(device, 1, &_frames[frame].fence));
 
     UInt32 imageIndex = 0;
     VkResult acquireResult = vkAcquireNextImageKHR(device, _swapchain, UINT64_MAX,
                                                    _frames[frame].imageAvailable, VK_NULL_HANDLE,
                                                    &imageIndex);
-    if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR || acquireResult == VK_SUBOPTIMAL_KHR)
+    /// SUBOPTIMAL still delivers an image and signals the semaphore; draw it and
+    /// let the present result trigger the rebuild.
+    if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR)
     {
         RebuildSwapchain();
         if (_swapchain == VK_NULL_HANDLE) return;
@@ -210,56 +200,24 @@ void RendererImpl::RenderFrame(const SceneSnapshot& scene)
                                               _frames[frame].imageAvailable, VK_NULL_HANDLE,
                                               &imageIndex);
     }
-    TEZ_VK_CHECK(acquireResult);
+    if (acquireResult != VK_SUBOPTIMAL_KHR) TEZ_VK_CHECK(acquireResult);
 
-    if (_descriptorPool != VK_NULL_HANDLE)
-    {
-        vkDestroyDescriptorPool(device, _descriptorPool, nullptr);
-        _descriptorPool = VK_NULL_HANDLE;
-        _descriptorSet  = VK_NULL_HANDLE;
-    }
-
-    VkDescriptorPoolSize poolSizes[2]
-    {
-        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}
-    };
-    VkDescriptorPoolCreateInfo poolInfo
-    {
-        VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-        nullptr,
-        0,
-        1,
-        2,
-        poolSizes
-    };
-    TEZ_VK_CHECK(vkCreateDescriptorPool(device, &poolInfo, nullptr, &_descriptorPool));
-
-    VkDescriptorSetAllocateInfo allocateInfo
-    {
-        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-        nullptr,
-        _descriptorPool,
-        1,
-        &_descriptorSetLayout
-    };
-    TEZ_VK_CHECK(vkAllocateDescriptorSets(device, &allocateInfo, &_descriptorSet));
-
-    UploadFrameData(scene);
+    UploadFrameData(frame, scene);
+    const VkDescriptorSet descriptorSet = _descriptorSets[frame];
 
     VkDescriptorBufferInfo buffers[3]
     {
-        {_cameraBuffer, 0, sizeof(CameraData)},
-        {_lightBuffer, 0, VK_WHOLE_SIZE},
-        {_instanceBuffer, 0, VK_WHOLE_SIZE}
+        {_cameraBuffer[frame], 0, sizeof(CameraData)},
+        {_lightBuffer[frame], 0, VK_WHOLE_SIZE},
+        {_instanceBuffer[frame], 0, VK_WHOLE_SIZE}
     };
 
     VkWriteDescriptorSet writes[3];
-    writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, _descriptorSet,
+    writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptorSet,
                  kCameraBinding, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &buffers[0], nullptr};
-    writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, _descriptorSet,
+    writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptorSet,
                  kLightsBinding, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &buffers[1], nullptr};
-    writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, _descriptorSet,
+    writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descriptorSet,
                  kInstancesBinding, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &buffers[2], nullptr};
     vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
 
@@ -273,22 +231,10 @@ void RendererImpl::RenderFrame(const SceneSnapshot& scene)
     };
     TEZ_VK_CHECK(vkBeginCommandBuffer(commandBuffer, &beginInfo));
 
-    VkBufferMemoryBarrier uploadBarriers[3]
-    {
-        {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, 0, VK_ACCESS_SHADER_READ_BIT,
-         0, 0, _instanceBuffer, 0,
-         scene.instances.Size() * sizeof(Mat4f)},
-        {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, 0, VK_ACCESS_SHADER_READ_BIT,
-         0, 0, _cameraBuffer, 0, sizeof(CameraData)},
-        {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, 0, VK_ACCESS_SHADER_READ_BIT,
-         0, 0, _lightBuffer, 0, VK_WHOLE_SIZE}
-    };
-    vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         0, 0, nullptr, 3, uploadBarriers, 0, nullptr);
-
+    /// No barriers for the uploads: vkQueueSubmit makes earlier host writes to
+    /// coherent memory visible to the GPU.
     vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, _pipelineLayout, 0,
-                            1, &_descriptorSet, 0, nullptr);
+                            1, &descriptorSet, 0, nullptr);
 
     VkClearValue clearValues[2];
     clearValues[0].color.float32[0] = 0.05f;
@@ -366,9 +312,12 @@ void RendererImpl::RenderFrame(const SceneSnapshot& scene)
         1,
         &commandBuffer,
         1,
-        &_frames[frame].renderFinished
+        &_renderFinished[imageIndex]
     };
 
+    /// Reset only once a submit is certain, or an early return above would leave
+    /// the next wait on this fence hanging forever.
+    TEZ_VK_CHECK(vkResetFences(device, 1, &_frames[frame].fence));
     const VkResult submitResult = vkQueueSubmit(_device->GetGraphicsQueue(), 1, &submitInfo,
                                                 _frames[frame].fence);
     if (submitResult == VK_ERROR_DEVICE_LOST)
@@ -383,8 +332,8 @@ void RendererImpl::RenderFrame(const SceneSnapshot& scene)
     {
         VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         nullptr,
-        0,
-        nullptr,
+        1,
+        &_renderFinished[imageIndex],
         1,
         &_swapchain,
         &imageIndex
@@ -405,14 +354,14 @@ void RendererImpl::RenderFrame(const SceneSnapshot& scene)
     MemoryManager::Instance().ResetChunk<MemTagRenderFrame>();
 }
 
-void RendererImpl::UploadFrameData(const SceneSnapshot& scene)
+void RendererImpl::UploadFrameData(UInt32 frame, const SceneSnapshot& scene)
 {
     const VkDevice device = _device->GetLogicalDevice();
 
     const SizeT instanceCount = scene.instances.Size();
     if (instanceCount > 0)
     {
-        GrowInstanceBuffer(instanceCount);
+        GrowInstanceBuffer(frame, instanceCount);
 
         Chunk* chunk = MemoryManager::Instance().GetOrCreateChunk<MemTagRenderFrame>();
         Handle<Mat4f> models = chunk->AllocateHandle<Mat4f>(instanceCount);
@@ -420,26 +369,26 @@ void RendererImpl::UploadFrameData(const SceneSnapshot& scene)
         for (SizeT i = 0; i < instanceCount; ++i) stage[i] = scene.instances[i].data.model;
 
         void* mapped = nullptr;
-        TEZ_VK_CHECK(vkMapMemory(device, _instanceMemory, 0, instanceCount * sizeof(Mat4f), 0,
+        TEZ_VK_CHECK(vkMapMemory(device, _instanceMemory[frame], 0, instanceCount * sizeof(Mat4f), 0,
                                  &mapped));
         std::memcpy(mapped, stage, instanceCount * sizeof(Mat4f));
-        vkUnmapMemory(device, _instanceMemory);
+        vkUnmapMemory(device, _instanceMemory[frame]);
     }
 
     void* mapped = nullptr;
-    TEZ_VK_CHECK(vkMapMemory(device, _cameraMemory, 0, sizeof(CameraData), 0, &mapped));
+    TEZ_VK_CHECK(vkMapMemory(device, _cameraMemory[frame], 0, sizeof(CameraData), 0, &mapped));
     std::memcpy(mapped, &scene.camera, sizeof(CameraData));
-    vkUnmapMemory(device, _cameraMemory);
+    vkUnmapMemory(device, _cameraMemory[frame]);
 
     const SizeT lightCount = scene.lights.Size();
     /// The shader UBO reserves kMaxLights entries before the count, so the
     /// count must land past the full array, not past the live lights.
     const SizeT lightBytes = kMaxLights * sizeof(LightData) + sizeof(UInt32);
-    TEZ_VK_CHECK(vkMapMemory(device, _lightMemory, 0, lightBytes, 0, &mapped));
+    TEZ_VK_CHECK(vkMapMemory(device, _lightMemory[frame], 0, lightBytes, 0, &mapped));
     if (lightCount > 0) std::memcpy(mapped, scene.lights.Data(), lightCount * sizeof(LightData));
     const UInt32 count = static_cast<UInt32>(lightCount);
     std::memcpy(static_cast<Byte*>(mapped) + kMaxLights * sizeof(LightData), &count, sizeof(count));
-    vkUnmapMemory(device, _lightMemory);
+    vkUnmapMemory(device, _lightMemory[frame]);
 }
 
 AssetId RendererImpl::CreateMesh(const MeshData& data)
@@ -533,7 +482,7 @@ void RendererImpl::CreateRenderPass()
         VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         VK_ATTACHMENT_STORE_OP_DONT_CARE,
         VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
     };
     attachments[1] =
     {
@@ -565,26 +514,20 @@ void RendererImpl::CreateRenderPass()
         nullptr
     };
 
-    VkSubpassDependency dependencies[2];
-    dependencies[0] =
+    /// Waits for the acquire semaphore (colour output stage) and for the previous
+    /// frame's use of the shared depth image. The present semaphore covers the exit.
+    const VkPipelineStageFlags attachmentStages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    VkSubpassDependency dependency
     {
         VK_SUBPASS_EXTERNAL,
         0,
-        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
-        VK_DEPENDENCY_BY_REGION_BIT
-    };
-    dependencies[1] =
-    {
-        0,
-        VK_SUBPASS_EXTERNAL,
-        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-        0,
-        VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_DEPENDENCY_BY_REGION_BIT
+        attachmentStages,
+        attachmentStages,
+        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        0
     };
 
     VkRenderPassCreateInfo passInfo
@@ -596,8 +539,8 @@ void RendererImpl::CreateRenderPass()
         attachments,
         1,
         &subpass,
-        2,
-        dependencies
+        1,
+        &dependency
     };
 
     TEZ_VK_CHECK(vkCreateRenderPass(device, &passInfo, nullptr, &_renderPass));
@@ -637,7 +580,6 @@ void RendererImpl::RebuildSwapchain()
     if (size.x == 0 || size.y == 0) return;
 
     TEZ_VK_CHECK(vkDeviceWaitIdle(_device->GetLogicalDevice()));
-    DestroySwapchainTargets();
 
     const VkDevice         device   = _device->GetLogicalDevice();
     const VkPhysicalDevice physical = _device->GetPhysicalDevice();
@@ -653,6 +595,10 @@ void RendererImpl::RebuildSwapchain()
     extent.height = std::max<UInt32>(capabilities.minImageExtent.height,
                                      std::min<UInt32>(extent.height,
                                                       capabilities.maxImageExtent.height));
+    DestroySwapchainTargets();
+    /// A minimized window reports a zero maximum extent on Windows: draw nothing
+    /// until it comes back.
+    if (extent.width == 0 || extent.height == 0) return;
 
     UInt32 formatCount = 0;
     TEZ_VK_CHECK(vkGetPhysicalDeviceSurfaceFormatsKHR(physical, _device->GetSurface(),
@@ -763,6 +709,13 @@ void RendererImpl::RebuildSwapchain()
         TEZ_VK_CHECK(vkCreateFramebuffer(device, &framebufferInfo, nullptr, &_framebuffers[i]));
     }
 
+    _renderFinished.resize(imageCount);
+    for (VkSemaphore& semaphore : _renderFinished)
+    {
+        VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, nullptr, 0};
+        TEZ_VK_CHECK(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &semaphore));
+    }
+
     _extent = {extent.width, extent.height};
     TEZ_LOG_INFO(std::format("Render: swapchain created at {}x{} ({} images, format {})",
                              _extent.x, _extent.y, imageCount,
@@ -789,17 +742,20 @@ void RendererImpl::DestroySwapchainTargets()
     }
     _swapchainImages.clear();
 
+    for (VkSemaphore semaphore : _renderFinished) vkDestroySemaphore(device, semaphore, nullptr);
+    _renderFinished.clear();
+
+    if (_depthView != VK_NULL_HANDLE)
+    {
+        vkDestroyImageView(device, _depthView, nullptr);
+        _depthView = VK_NULL_HANDLE;
+    }
     if (_depthImage != VK_NULL_HANDLE)
     {
         vkDestroyImage(device, _depthImage, nullptr);
         vkFreeMemory(device, _depthMemory, nullptr);
         _depthImage  = VK_NULL_HANDLE;
         _depthMemory = VK_NULL_HANDLE;
-    }
-    if (_depthView != VK_NULL_HANDLE)
-    {
-        vkDestroyImageView(device, _depthView, nullptr);
-        _depthView = VK_NULL_HANDLE;
     }
 
     _extent = {0, 0};
@@ -831,7 +787,7 @@ void RendererImpl::CreateDepthTarget(VkExtent2D extent)
 
     VkMemoryRequirements requirements;
     vkGetImageMemoryRequirements(device, _depthImage, &requirements);
-    _depthMemory = AllocateMemory(requirements.size, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    _depthMemory = AllocateMemory(requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     TEZ_VK_CHECK(vkBindImageMemory(device, _depthImage, _depthMemory, 0));
 
     VkImageViewCreateInfo viewInfo
@@ -851,40 +807,35 @@ void RendererImpl::CreateDepthTarget(VkExtent2D extent)
 
 void RendererImpl::CreateUploadBuffers()
 {
-    const VkDevice device = _device->GetLogicalDevice();
     const VkMemoryPropertyFlags hostVisible =
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 
-    GrowInstanceBuffer(1024);
+    for (UInt32 i = 0; i < kInFlightFrames; ++i)
+    {
+        GrowInstanceBuffer(i, 1024);
 
-    TEZ_VK_CHECK(CreateBuffer(sizeof(CameraData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, hostVisible,
-                              _cameraBuffer, _cameraMemory));
-    TEZ_VK_CHECK(CreateBuffer(kMaxLights * sizeof(LightData) + sizeof(UInt32),
-                              VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, hostVisible, _lightBuffer,
-                              _lightMemory));
+        TEZ_VK_CHECK(CreateBuffer(sizeof(CameraData), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, hostVisible,
+                                  _cameraBuffer[i], _cameraMemory[i]));
+        TEZ_VK_CHECK(CreateBuffer(kMaxLights * sizeof(LightData) + sizeof(UInt32),
+                                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, hostVisible, _lightBuffer[i],
+                                  _lightMemory[i]));
+    }
 }
 
-void RendererImpl::GrowInstanceBuffer(SizeT requiredCount)
+void RendererImpl::GrowInstanceBuffer(UInt32 frame, SizeT requiredCount)
 {
-    if (_instanceBuffer != VK_NULL_HANDLE && requiredCount <= _instanceCapacity) return;
+    if (requiredCount <= _instanceCapacity[frame]) return;
 
+    /// The frame's fence has been waited on, so the GPU no longer uses this buffer.
     const VkDevice device = _device->GetLogicalDevice();
-    if (_instanceBuffer != VK_NULL_HANDLE)
-    {
-        TEZ_VK_CHECK(vkDeviceWaitIdle(device));
-        vkDestroyBuffer(device, _instanceBuffer, nullptr);
-        vkFreeMemory(device, _instanceMemory, nullptr);
-        _instanceBuffer   = VK_NULL_HANDLE;
-        _instanceMemory   = VK_NULL_HANDLE;
-        _instanceCapacity = 0;
-    }
+    vkDestroyBuffer(device, _instanceBuffer[frame], nullptr);
+    vkFreeMemory(device, _instanceMemory[frame], nullptr);
 
-    _instanceCapacity = std::max<SizeT>(requiredCount, _instanceCapacity == 0 ? 1024
-                                                                              : _instanceCapacity * 2);
+    _instanceCapacity[frame] = std::max<SizeT>(requiredCount, _instanceCapacity[frame] * 2);
 
-    TEZ_VK_CHECK(CreateBuffer(_instanceCapacity * sizeof(Mat4f), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    TEZ_VK_CHECK(CreateBuffer(_instanceCapacity[frame] * sizeof(Mat4f), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                              _instanceBuffer, _instanceMemory));
+                              _instanceBuffer[frame], _instanceMemory[frame]));
 }
 
 void RendererImpl::CreatePipelines()
@@ -1033,6 +984,19 @@ void RendererImpl::CreatePipelines()
         1.0f
     };
 
+    VkPipelineMultisampleStateCreateInfo multisample
+    {
+        VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        nullptr,
+        0,
+        VK_SAMPLE_COUNT_1_BIT,
+        VK_FALSE,
+        1.0f,
+        nullptr,
+        VK_FALSE,
+        VK_FALSE
+    };
+
     VkPipelineShaderStageCreateInfo stages[2]
     {
         {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
@@ -1048,6 +1012,8 @@ void RendererImpl::CreatePipelines()
 
         if (transparent)
         {
+            /// Blended surfaces test depth but must not hide what is behind them.
+            depthState.depthWriteEnable            = VK_FALSE;
             blendAttachment.blendEnable            = VK_TRUE;
             blendAttachment.srcColorBlendFactor    = VK_BLEND_FACTOR_SRC_ALPHA;
             blendAttachment.dstColorBlendFactor    = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -1063,7 +1029,7 @@ void RendererImpl::CreatePipelines()
             VK_FALSE,
             VK_FALSE,
             VK_POLYGON_MODE_FILL,
-            doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_FRONT_BIT,
+            doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT,
             VK_FRONT_FACE_COUNTER_CLOCKWISE,
             VK_FALSE,
             0.0f,
@@ -1084,7 +1050,7 @@ void RendererImpl::CreatePipelines()
             nullptr,
             &viewportState,
             &rasterization,
-            nullptr,
+            &multisample,
             &depthState,
             &blendState,
             &dynamicState,
@@ -1140,8 +1106,36 @@ void RendererImpl::CreateFrameResources()
             nullptr
         };
         TEZ_VK_CHECK(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &_frames[i].imageAvailable));
-        TEZ_VK_CHECK(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &_frames[i].renderFinished));
     }
+
+    constexpr UInt32 kFrames = static_cast<UInt32>(kInFlightFrames);
+    VkDescriptorPoolSize poolSizes[2]
+    {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * kFrames},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFrames}
+    };
+    VkDescriptorPoolCreateInfo descriptorPoolInfo
+    {
+        VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+        nullptr,
+        0,
+        kFrames,
+        2,
+        poolSizes
+    };
+    TEZ_VK_CHECK(vkCreateDescriptorPool(device, &descriptorPoolInfo, nullptr, &_descriptorPool));
+
+    std::array<VkDescriptorSetLayout, kInFlightFrames> setLayouts;
+    setLayouts.fill(_descriptorSetLayout);
+    VkDescriptorSetAllocateInfo setInfo
+    {
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        nullptr,
+        _descriptorPool,
+        kFrames,
+        setLayouts.data()
+    };
+    TEZ_VK_CHECK(vkAllocateDescriptorSets(device, &setInfo, _descriptorSets.data()));
 }
 
 void RendererImpl::DestroyAssetTables()
@@ -1174,20 +1168,22 @@ PipelineKey RendererImpl::PipelineKeyFor(RenderFlag flags) const
     return static_cast<PipelineKey>(key);
 }
 
-VkDeviceMemory RendererImpl::AllocateMemory(VkDeviceSize size, VkMemoryPropertyFlags properties)
+VkDeviceMemory RendererImpl::AllocateMemory(const VkMemoryRequirements& requirements,
+                                            VkMemoryPropertyFlags properties)
 {
     const VkDevice device = _device->GetLogicalDevice();
 
     VkDeviceMemory memory = VK_NULL_HANDLE;
     for (UInt32 i = 0; i < _memoryProperties.memoryTypeCount; ++i)
     {
+        if ((requirements.memoryTypeBits & (1u << i)) == 0) continue;
         if ((_memoryProperties.memoryTypes[i].propertyFlags & properties) != properties) continue;
 
         VkMemoryAllocateInfo allocateInfo
         {
             VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             nullptr,
-            size,
+            requirements.size,
             i
         };
         if (vkAllocateMemory(device, &allocateInfo, nullptr, &memory) == VK_SUCCESS) break;
@@ -1219,7 +1215,7 @@ VkResult RendererImpl::CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
 
     VkMemoryRequirements requirements;
     vkGetBufferMemoryRequirements(device, outBuffer, &requirements);
-    outMemory = AllocateMemory(requirements.size, properties);
+    outMemory = AllocateMemory(requirements, properties);
 
     if (vkBindBufferMemory(device, outBuffer, outMemory, 0) != VK_SUCCESS)
     {
