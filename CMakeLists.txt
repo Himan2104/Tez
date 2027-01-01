@@ -22,5 +22,8 @@ add_subdirectory(Editor)
 add_subdirectory(EditorApplication)
 add_subdirectory(GameApplication)
 
-
-
+option(TEZ_BUILD_TESTS "Build the boot tests" ON)
+if(TEZ_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(Tests)
+endif()

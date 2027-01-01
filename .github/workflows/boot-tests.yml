@@ -1,0 +1,101 @@
+name: Boot tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer commit on the same branch cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SLANG_VERSION: "2026.24.2"
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      # CMake comes with the runner image; the one in apt is too old for C++26.
+      - name: Install compiler, Vulkan and window libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-14 ninja-build pkg-config xvfb xauth \
+            libvulkan-dev vulkan-validationlayers mesa-vulkan-drivers \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev
+
+      - name: Install Slang
+        run: |
+          curl -fsSL -o slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v$SLANG_VERSION/slang-$SLANG_VERSION-linux-x86_64.tar.gz"
+          echo "3f44ec49175057f46ec4391d632c0ee32088e44c84b621694f744684cf39bafc  slang.tar.gz" | sha256sum -c
+          mkdir -p "$HOME/opt/slang"
+          tar -xzf slang.tar.gz -C "$HOME/opt/slang"
+          echo "$HOME/opt/slang/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: |
+          cmake --preset linux-x64-gcc-debug -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14
+          cmake --build Build/linux-x64-gcc-debug
+
+      # No GPU here: Mesa's lavapipe driver runs Vulkan on the CPU, in a virtual display.
+      - name: Boot tests
+        run: |
+          export SDL_VIDEODRIVER=x11
+          export VK_DRIVER_FILES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
+          xvfb-run -a -s "-screen 0 1280x720x24" ctest --test-dir Build/linux-x64-gcc-debug --output-on-failure
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install compiler and Vulkan
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            unzip
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-vulkan-headers
+            mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-vulkan-validation-layers
+            mingw-w64-ucrt-x86_64-mesa
+
+      - name: Install Slang
+        run: |
+          curl -fsSL -o slang.zip "https://github.com/shader-slang/slang/releases/download/v$SLANG_VERSION/slang-$SLANG_VERSION-windows-x86_64.zip"
+          echo "fb138ece3d9d67ecd34006a19cd08e60e089e3bbe2fab6949f6ae7f09bada757  slang.zip" | sha256sum -c
+          unzip -q slang.zip -d slang
+
+      - name: Build
+        run: |
+          export PATH="$PWD/slang/bin:$PATH"
+          cmake --preset windows-x64-gcc-debug
+          cmake --build Build/windows-x64-gcc-debug
+
+      # No GPU here: Mesa's lavapipe driver runs Vulkan on the CPU.
+      - name: Boot tests
+        run: |
+          export VK_DRIVER_FILES="$(cygpath -w "$(ls /ucrt64/share/vulkan/icd.d/lvp_icd*.json | head -n 1)")"
+          export VK_ADD_LAYER_PATH="$(cygpath -w "$(dirname "$(find /ucrt64 -name 'VkLayer_khronos_validation.json' | head -n 1)")")"
+          ctest --test-dir Build/windows-x64-gcc-debug --output-on-failure
