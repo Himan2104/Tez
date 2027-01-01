@@ -102,6 +102,7 @@ public:
     {
         if (!Contains(entityIndex)) return;
         if constexpr (!std::is_trivially_destructible_v<T>) _slots[entityIndex].Get()->~T();
+        _freeSlots.push_back(_slots[entityIndex]);
         _slots[entityIndex] = Handle<T>{};
     }
 
@@ -124,7 +125,9 @@ public:
     {
         for (auto& slot : _slots)
         {
-            if (slot.IsValid() && !std::is_trivially_destructible_v<T>) slot.Get()->~T();
+            if (!slot.IsValid()) continue;
+            if constexpr (!std::is_trivially_destructible_v<T>) slot.Get()->~T();
+            _freeSlots.push_back(slot);
         }
         _slots.clear();
     }
@@ -140,6 +143,11 @@ private:
     {
         if (entityIndex >= _slots.size()) _slots.resize(static_cast<SizeT>(entityIndex) + 1);
 
+        if (!_slots[entityIndex].IsValid() && !_freeSlots.empty())
+        {
+            _slots[entityIndex] = _freeSlots.back();
+            _freeSlots.pop_back();
+        }
         if (!_slots[entityIndex].IsValid())
         {
             Chunk* chunk = MemoryManager::Instance().GetOrCreateChunk<typename MemTag<T>::Type>();
@@ -151,6 +159,7 @@ private:
     }
 
     std::vector<Handle<T>> _slots;
+    std::vector<Handle<T>> _freeSlots;
 };
 
 ///
