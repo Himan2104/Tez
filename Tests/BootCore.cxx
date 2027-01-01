@@ -35,10 +35,14 @@ void CheckMemory()
 {
     Chunk chunk(1024);
     const Handle<int> first = chunk.AllocateHandle<int>();
-    int* const pointer      = first.Get();
-    *pointer                = 42;
+    *first.Get()            = 42;
     chunk.AllocateHandle<char>(1 << 20);
-    Check(first.Get() == pointer && *pointer == 42, "pointers stay valid when a chunk grows");
+    Check(*first.Get() == 42, "handles stay valid when a chunk grows");
+
+    const RawHandle raw = chunk.AllocateRaw(64);
+    *raw.Get()          = Byte{7};
+    chunk.AllocateRaw(1 << 20);
+    Check(*raw.Get() == Byte{7}, "raw handles stay valid when the arena grows");
 }
 
 void CheckArray()

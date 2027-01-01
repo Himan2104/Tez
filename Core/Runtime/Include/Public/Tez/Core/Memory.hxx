@@ -212,7 +212,7 @@ public:
     void FreeRaw(RawHandle handle);
 
     ///
-    /// @brief Commits more of the reserved address range. Existing data never moves.
+    /// @brief Resizes the underlying buffer, moving existing data to the new block safely.
     /// @param newCapacity The new capacity in bytes.
     ///
     void Resize(size_t newCapacity);
@@ -231,6 +231,7 @@ public:
     template <typename T>
     T* Resolve(size_t handleOffset) const
     {
+        std::shared_lock lock(_bufferMutex);
         return reinterpret_cast<T*>(_buffer + handleOffset);
     }
 
@@ -241,6 +242,7 @@ public:
     ///
     Byte* ResolveRaw(size_t handleOffset) const
     {
+        std::shared_lock lock(_rawMutex);
         return _rawBuffer ? reinterpret_cast<Byte*>(_rawBuffer + handleOffset) : nullptr;
     }
 
@@ -260,7 +262,7 @@ private:
 
     mutable std::shared_mutex _bufferMutex;
     uint8_t* _buffer = nullptr;
-    std::atomic<size_t> _capacity;
+    size_t _capacity;
     std::atomic<size_t> _offset;
 
     ///
