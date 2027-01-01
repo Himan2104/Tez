@@ -11,6 +11,11 @@ LogSystem& LogSystem::GetInstance()
     return instance;
 }
 
+LogSystem::LogSystem()
+{
+    AddChannel<StderrLogChannel>();
+}
+
 void LogSystem::Log(std::string_view msg, LogType type)
 {
     LogEntry log{.logType = type, .message = msg, .timestamp = std::chrono::system_clock::now()};

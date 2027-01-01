@@ -1,11 +1,15 @@
-#include <GLFW/glfw3.h>
+#include <SDL3/SDL.h>
 #include <Tez/Application/Monitor.hxx>
+#include <Tez/Application/SdlInit.hxx>
 #include <Tez/Application/VideoMode.hxx>
 #include <Tez/Core/Array.hxx>
+#include <Tez/Core/Log.hxx>
 #include <Tez/Core/Math.hxx>
 #include <Tez/Core/Span.hxx>
 #include <memory>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace Tez
 {
@@ -13,80 +17,126 @@ namespace Tez
 class MonitorImpl
 {
 public:
-    MonitorImpl(GLFWmonitor* monitor)
-        : _monitor{monitor}
+    explicit MonitorImpl(SDL_DisplayID displayId)
+        : _displayId{displayId}
     {
+        detail::EnsureSdlVideoInitialized();
+
+        if (const char* name = SDL_GetDisplayName(_displayId))
+        {
+            _name = name;
+        }
+
+        int count        = 0;
+        SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(_displayId, &count);
+        if (modes != nullptr)
+        {
+            _supportedModes.reserve(static_cast<SizeT>(count));
+            for (int i = 0; i < count; i++)
+            {
+                _supportedModes.push_back(*modes[i]);
+            }
+            SDL_free(modes);
+        }
     }
 
-    Vec2i GetPosition()
+    Vec2i GetPosition() const
     {
-        Vec2i pos;
-        glfwGetMonitorPos(_monitor, &pos.x, &pos.y);
-        return pos;
+        SDL_Rect bounds{};
+        if (SDL_GetDisplayBounds(_displayId, &bounds)) return {bounds.x, bounds.y};
+        return {};
     }
 
-    Vec4i GetWorkArea()
+    Vec4i GetWorkArea() const
     {
-        Vec4i workArea;
-        glfwGetMonitorWorkarea(_monitor, &workArea.x, &workArea.y, &workArea.z, &workArea.w);
-        return workArea;
+        SDL_Rect area{};
+        if (SDL_GetDisplayUsableBounds(_displayId, &area)) return {area.x, area.y, area.w, area.h};
+        return {};
     }
 
-    Vec2i GetPhysicalSize()
+    Vec2i GetPhysicalSize() const
     {
-        Vec2i size;
-        glfwGetMonitorPhysicalSize(_monitor, &size.x, &size.y);
-        return size;
+        return {};
     }
 
-    Vec2f GetContentScale()
+    Vec2f GetContentScale() const
     {
-        Vec2f scale;
-        glfwGetMonitorContentScale(_monitor, &scale.x, &scale.y);
-        return scale;
+        const float scale = SDL_GetDisplayContentScale(_displayId);
+        const float value = scale > 0.0f ? scale : 1.0f;
+        return {value, value};
     }
 
-    std::string_view GetName() { return std::string_view(glfwGetMonitorName(_monitor)); }
+    std::string_view GetName() const { return _name; }
 
-    const VideoMode* GetCurrentVideoMode() const
+    ///
+    /// @brief SDL's live current mode for this display, no copy involved.
+    ///
+    const VideoMode& GetCurrentVideoMode() const
     {
-        const GLFWvidmode* gvm = glfwGetVideoMode(_monitor);
-        return reinterpret_cast<const VideoMode*>(gvm);
+        if (const VideoMode* mode = SDL_GetCurrentDisplayMode(_displayId))
+        {
+            return *mode;
+        }
+        TEZ_LOG_WARNING("Monitor: current video mode unavailable (display disconnected?).");
+        return _emptyMode;
     }
 
     Span<const VideoMode> GetSupportedVideoModes() const
     {
-        int count;
-        const GLFWvidmode* vidModes = glfwGetVideoModes(_monitor, &count);
-
-        return Span<const VideoMode>(reinterpret_cast<const VideoMode*>(vidModes), count);
+        return Span<const VideoMode>(_supportedModes.data(), _supportedModes.size());
     }
 
 private:
-    GLFWmonitor* _monitor{nullptr};
+    SDL_DisplayID _displayId{0};
+    std::string   _name;
+    VideoMode     _emptyMode{};
+    std::vector<VideoMode> _supportedModes;
 };
 
 Monitor::Monitor(std::shared_ptr<MonitorImpl> monitorImpl)
-    : _monitorImpl{monitorImpl}
+    : _monitorImpl{std::move(monitorImpl)}
 {
 }
 
 Span<const VideoMode> Monitor::GetSupportedVideoModes() const
 { return _monitorImpl->GetSupportedVideoModes(); }
 
+const VideoMode& Monitor::GetCurrentVideoMode() const { return _monitorImpl->GetCurrentVideoMode(); }
+
+std::string_view Monitor::GetName() const { return _monitorImpl->GetName(); }
+
+Vec2i Monitor::GetPosition() const { return _monitorImpl->GetPosition(); }
+
+Vec4i Monitor::GetWorkArea() const { return _monitorImpl->GetWorkArea(); }
+
+Vec2i Monitor::GetPhysicalSize() const { return _monitorImpl->GetPhysicalSize(); }
+
+Vec2f Monitor::GetContentScale() const { return _monitorImpl->GetContentScale(); }
+
 const DynamicArray<Monitor> Monitor::GetMonitors()
 {
-    int count;
-    GLFWmonitor** monitors = glfwGetMonitors(&count);
+    detail::EnsureSdlVideoInitialized();
 
-    DynamicArray<Monitor> ret;
-    ret.Reserve(count);
+    int count          = 0;
+    SDL_DisplayID* displays = SDL_GetDisplays(&count);
 
-    for (int i = 0; i < count; i++) { ret.EmplaceBack(std::make_shared<MonitorImpl>(monitors[i])); }
-    return ret;
+    DynamicArray<Monitor> monitors;
+    if (displays != nullptr)
+    {
+        monitors.Reserve(static_cast<SizeT>(count));
+        for (int i = 0; i < count; i++)
+        {
+            monitors.EmplaceBack(Monitor(std::make_shared<MonitorImpl>(displays[i])));
+        }
+        SDL_free(displays);
+    }
+    return monitors;
 }
 
 Monitor Monitor::GetPrimaryMonitor()
-{ return Monitor(std::make_shared<MonitorImpl>(glfwGetPrimaryMonitor())); }
+{
+    detail::EnsureSdlVideoInitialized();
+    return Monitor(std::make_shared<MonitorImpl>(SDL_GetPrimaryDisplay()));
+}
 
 } // namespace Tez

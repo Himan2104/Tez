@@ -14,6 +14,11 @@ add_subdirectory(External/glm)
 
 add_subdirectory(Core)
 add_subdirectory(Application)
+add_subdirectory(ECS)
+add_subdirectory(Render)
+add_subdirectory(Editor)
+add_subdirectory(EditorApplication)
+add_subdirectory(GameApplication)
 
 
 

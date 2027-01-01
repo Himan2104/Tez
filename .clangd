@@ -1,4 +1,4 @@
 CompileFlags:
-    Compiler: /usr/bin/g++
+    QueryDriver: ["/usr/bin/g++","/usr/bin/gcc"]
     CompilationDatabase: "Build"
     Add: [-std=c++23]

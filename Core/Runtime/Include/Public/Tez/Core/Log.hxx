@@ -4,6 +4,7 @@
 #include "Types.hxx"
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <format>
 #include <memory>
 #include <string>
@@ -76,6 +77,22 @@ public:
 };
 
 ///
+/// @brief Default channel that writes every entry to stderr, formatted via the
+///        LogEntry formatter specialisation.
+/// @note Registered automatically by the LogSystem so engine output is visible
+///       even in processes that register no channel of their own.
+///
+class StderrLogChannel : public ILogChannel
+{
+public:
+    ///
+    /// @brief Writes the entry to stderr, one line per record.
+    /// @param log The entry to deliver.
+    ///
+    void OnLogReceived(const LogEntry& log) override;
+};
+
+///
 /// @brief Concept constraining a type to be a concrete log channel.
 /// @tparam T The type checked for channel compatibility.
 ///
@@ -115,8 +132,9 @@ public:
 private:
     ///
     /// @brief Private constructor; obtain the instance via GetInstance().
+    /// @note Registers the default StderrLogChannel.
     ///
-    LogSystem() = default;
+    LogSystem();
 
     ///
     /// @brief Maximum number of entries retained in the in-memory ring buffer.
@@ -150,8 +168,8 @@ void LogSystem::AddChannel(Args&&... args)
         return;
     }
 
-    _logChannels.push_back(
-        std::pair(TypeID<T>(), std::make_unique<T>(std::forward<Args>(args)...)));
+    std::unique_ptr<ILogChannel> channel = std::make_unique<T>(std::forward<Args>(args)...);
+    _logChannels.emplace_back(TypeID<T>(), std::move(channel));
 }
 } // namespace Tez
 
@@ -174,3 +192,11 @@ struct std::formatter<Tez::LogEntry> : std::formatter<std::string>
             std::format("[{:%Y-%m-%d %X}] [{}] {}", log.timestamp, log.logType, log.message), ctx);
     }
 };
+
+inline void Tez::StderrLogChannel::OnLogReceived(const Tez::LogEntry& log)
+{
+    const std::string line = std::format("{}", log);
+    std::fwrite(line.data(), 1, line.size(), stderr);
+    std::fwrite("\n", 1, 1, stderr);
+    std::fflush(stderr);
+}
