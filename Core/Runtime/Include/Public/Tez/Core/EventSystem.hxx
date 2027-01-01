@@ -133,7 +133,7 @@ public:
     virtual void UnSubscribe(UInt32 index, UInt32 generation) = 0;
 };
 
-EventSubscriptionToken& EventSubscriptionToken::operator=(EventSubscriptionToken&& other) noexcept
+inline EventSubscriptionToken& EventSubscriptionToken::operator=(EventSubscriptionToken&& other) noexcept
 {
     if (_list != nullptr) _list->UnSubscribe(_index, _generation);
     _list       = other._list;
@@ -143,12 +143,12 @@ EventSubscriptionToken& EventSubscriptionToken::operator=(EventSubscriptionToken
     return *this;
 }
 
-EventSubscriptionToken::~EventSubscriptionToken()
+inline EventSubscriptionToken::~EventSubscriptionToken()
 {
     if (_list != nullptr) _list->UnSubscribe(_index, _generation);
 }
 
-void EventSubscriptionToken::Release() noexcept
+inline void EventSubscriptionToken::Release() noexcept
 {
     if (_list != nullptr) _list->UnSubscribe(_index, _generation);
     _list = nullptr;
@@ -314,12 +314,13 @@ namespace __detail
 
             for (UInt32 i = 0; i < static_cast<UInt32>(_entries.size()); ++i)
             {
-                CallbackEntry& entry = _entries[i];
+                const CallbackEntry entry = _entries[i]; /// by value: a callback may grow the table
                 if (!entry.dead) entry.invoke(entry.self, event);
             }
 
-            _compactDeadEntries();
-            --_depth;
+            /// Only the outermost pass compacts: a nested pass must not move or destroy
+            /// entries an outer pass is still iterating.
+            if (--_depth == 0) _compactDeadEntries();
         }
 
         EventSubscriptionToken Subscribe(void* self, void (*invoke)(void*, const void*), void (*destroy)(void*)) override
@@ -386,16 +387,17 @@ namespace __detail
             for (UInt32 read = 0; read < total; ++read)
             {
                 if (_entries[read].dead) continue;
-                if (read != write) _entries[write] = _entries[read];
+                if (read != write) std::swap(_entries[write], _entries[read]);
                 ++write;
             }
 
-            for (UInt32 read = write; read < total; ++read)
-            {
-                if (_entries[read].destroy != nullptr) _entries[read].destroy(_entries[read].self);
-            }
-
+            /// Detach the dead entries first: a payload destructor may re-enter the table.
+            std::vector<CallbackEntry> dead(_entries.begin() + write, _entries.end());
             _entries.resize(write);
+            for (const CallbackEntry& entry : dead)
+            {
+                if (entry.destroy != nullptr) entry.destroy(entry.self);
+            }
         }
 
         std::recursive_mutex _mutex;
