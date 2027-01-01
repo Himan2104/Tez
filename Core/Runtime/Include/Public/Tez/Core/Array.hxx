@@ -65,14 +65,14 @@ public:
     constexpr DynamicArray(std::initializer_list<T> init)
     {
         Reserve(init.size());
-        T* pData = _handle.Get();
+        T* pData = Data();
         for (const auto& val : init) { new (&pData[_size++]) T(val); }
     }
 
     constexpr explicit DynamicArray(SizeType count)
     {
         Reserve(count);
-        T* pData = _handle.Get();
+        T* pData = Data();
         for (SizeType i = 0; i < count; ++i) { new (&pData[i]) T(); }
         _size = count;
     }
@@ -80,24 +80,44 @@ public:
     constexpr DynamicArray(SizeType count, const T& value)
     {
         Reserve(count);
-        T* pData = _handle.Get();
+        T* pData = Data();
         for (SizeType i = 0; i < count; ++i) { new (&pData[i]) T(value); }
         _size = count;
     }
 
-    ~DynamicArray() { Clear(); }
-
-    void PushBack(const T& value)
+    DynamicArray(const DynamicArray& other)
     {
-        if (_size == _capacity) Reserve(_capacity == 0 ? 8 : _capacity * 2);
-        new (&_handle.Get()[_size]) T(value);
-        _size++;
+        Reserve(other._size);
+        for (const T& value : other) PushBack(value);
     }
+
+    DynamicArray(DynamicArray&& other) noexcept { Swap(other); }
+
+    DynamicArray& operator=(DynamicArray other) noexcept
+    {
+        Swap(other);
+        return *this;
+    }
+
+    ~DynamicArray()
+    {
+        Clear();
+        if (_handle.IsValid()) MemoryManager::Instance().FreeRaw(_handle);
+    }
+
+    void Swap(DynamicArray& other) noexcept
+    {
+        std::swap(_handle, other._handle);
+        std::swap(_size, other._size);
+        std::swap(_capacity, other._capacity);
+    }
+
+    void PushBack(const T& value) { PushBack(T(value)); }
 
     void PushBack(T&& value)
     {
         if (_size == _capacity) Reserve(_capacity == 0 ? 8 : _capacity * 2);
-        new (&_handle.Get()[_size]) T(std::move(value));
+        new (&Data()[_size]) T(std::move(value));
         _size++;
     }
 
@@ -105,7 +125,7 @@ public:
     T& EmplaceBack(Args&&... args)
     {
         if (_size == _capacity) Reserve(_capacity == 0 ? 8 : _capacity * 2);
-        T* pData = _handle.Get();
+        T* pData = Data();
         new (&pData[_size]) T(std::forward<Args>(args)...);
         return pData[_size++];
     }
@@ -113,14 +133,14 @@ public:
     template <typename... Args>
     iterator Emplace(const_iterator pos, Args&&... args)
     {
-        T* pData       = _handle.Get();
+        T* pData       = Data();
         SizeType index = pos - pData;
         TEZ_SOFT_ASSERT(index <= _size, "Emplace Out of Bounds!", pData);
 
         if (_size == _capacity)
         {
             Reserve(_capacity == 0 ? 8 : _capacity * 2);
-            pData = _handle.Get();
+            pData = Data();
         }
 
         for (SizeType i = _size; i > index; --i)
@@ -139,7 +159,7 @@ public:
     {
         if (IsEmpty()) return std::nullopt;
 
-        T* pData = _handle.Get();
+        T* pData = Data();
         _size--;
         T value = std::move(pData[_size]);
         pData[_size].~T();
@@ -154,7 +174,7 @@ public:
     {
         if constexpr (!std::is_trivially_destructible_v<T>)
         {
-            T* pData = _handle.Get();
+            T* pData = Data();
             if (pData)
             {
                 for (SizeType i = 0; i < _size; ++i) { pData[i].~T(); }
@@ -168,33 +188,33 @@ public:
 
     [[nodiscard]] constexpr T& operator[](SizeType index) noexcept
     {
-        T* pData = _handle.Get();
+        T* pData = Data();
         TEZ_SOFT_ASSERT(index < _size, "Index Out of Bounds!", pData[0]);
         return pData[index];
     }
 
     constexpr const T& operator[](SizeType index) const noexcept
     {
-        const T* pData = _handle.GetConst();
+        const T* pData = Data();
         TEZ_SOFT_ASSERT(index < _size, "Index Out of Bounds!", pData[0]);
         return pData[index];
     }
 
-    [[nodiscard]] constexpr T& Front() noexcept { return _handle.Get()[0]; }
-    [[nodiscard]] constexpr const T& Front() const noexcept { return _handle.GetConst()[0]; }
+    [[nodiscard]] constexpr T& Front() noexcept { return Data()[0]; }
+    [[nodiscard]] constexpr const T& Front() const noexcept { return Data()[0]; }
 
-    [[nodiscard]] constexpr T& Back() noexcept { return _handle.Get()[_size - 1]; }
-    [[nodiscard]] constexpr const T& Back() const noexcept { return _handle.GetConst()[_size - 1]; }
+    [[nodiscard]] constexpr T& Back() noexcept { return Data()[_size - 1]; }
+    [[nodiscard]] constexpr const T& Back() const noexcept { return Data()[_size - 1]; }
 
-    [[nodiscard]] constexpr T* Data() noexcept { return _handle.Get(); }
-    [[nodiscard]] constexpr const T* Data() const noexcept { return _handle.GetConst(); }
+    [[nodiscard]] constexpr T* Data() noexcept { return reinterpret_cast<T*>(_handle.Get()); }
+    [[nodiscard]] constexpr const T* Data() const noexcept { return reinterpret_cast<const T*>(_handle.GetConst()); }
 
-    [[nodiscard]] constexpr iterator Begin() noexcept { return _handle.Get(); }
-    [[nodiscard]] constexpr const_iterator Begin() const noexcept { return _handle.GetConst(); }
+    [[nodiscard]] constexpr iterator Begin() noexcept { return Data(); }
+    [[nodiscard]] constexpr const_iterator Begin() const noexcept { return Data(); }
 
-    [[nodiscard]] constexpr iterator End() noexcept { return _handle.Get() + _size; }
+    [[nodiscard]] constexpr iterator End() noexcept { return Data() + _size; }
     [[nodiscard]] constexpr const_iterator End() const noexcept
-    { return _handle.GetConst() + _size; }
+    { return Data() + _size; }
 
     [[nodiscard]] constexpr iterator begin() noexcept { return Begin(); }
     [[nodiscard]] constexpr const_iterator begin() const noexcept { return Begin(); }
@@ -206,17 +226,19 @@ public:
     {
         if (newCapacity <= _capacity) return;
 
-        Handle<T> newHandle = NewArray<T>(newCapacity);
-        T* newData          = newHandle.Get();
+        RawHandle newHandle = MemoryManager::Instance().AllocateRaw<typename MemTag<T>::Type>(
+            sizeof(T) * newCapacity, alignof(T));
+        T* newData = reinterpret_cast<T*>(newHandle.Get());
 
         if (_handle.IsValid())
         {
-            T* oldData = _handle.Get();
+            T* oldData = Data();
             for (SizeType i = 0; i < _size; ++i)
             {
                 new (&newData[i]) T(std::move(oldData[i]));
                 oldData[i].~T();
             }
+            MemoryManager::Instance().FreeRaw(_handle);
         }
 
         _handle   = newHandle;
@@ -224,7 +246,7 @@ public:
     }
 
 private:
-    Handle<T> _handle{};
+    RawHandle _handle{};
     SizeType _size{0};
     SizeType _capacity{0};
 };

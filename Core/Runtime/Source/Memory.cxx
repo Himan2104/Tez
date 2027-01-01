@@ -3,12 +3,65 @@
 #include <cstring>
 #include <iterator>
 #include <mutex>
+#include <new>
+
+#ifdef TEZ_PLATFORM_WINDOWS
+    #define WIN32_LEAN_AND_MEAN
+    #define NOMINMAX
+    #include <windows.h>
+#else
+    #include <sys/mman.h>
+#endif
 
 namespace Tez
 {
 
+namespace
+{
+
+/// Address space set aside per arena. Costs no memory until committed.
+constexpr size_t kReserveSize = size_t{64} << 30;
+constexpr size_t kCommitStep  = size_t{1} << 16;
+
+size_t RoundToCommit(size_t size) { return (size + kCommitStep - 1) & ~(kCommitStep - 1); }
+
+uint8_t* ReserveRange()
+{
+#ifdef TEZ_PLATFORM_WINDOWS
+    void* base = VirtualAlloc(nullptr, kReserveSize, MEM_RESERVE, PAGE_NOACCESS);
+#else
+    void* base = mmap(nullptr, kReserveSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (base == MAP_FAILED) base = nullptr;
+#endif
+    if (base == nullptr) throw std::bad_alloc();
+    return static_cast<uint8_t*>(base);
+}
+
+void CommitRange(uint8_t* base, size_t size)
+{
+    if (size > kReserveSize) throw std::bad_alloc();
+#ifdef TEZ_PLATFORM_WINDOWS
+    const bool ok = VirtualAlloc(base, size, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#else
+    const bool ok = mprotect(base, size, PROT_READ | PROT_WRITE) == 0;
+#endif
+    if (!ok) throw std::bad_alloc();
+}
+
+void ReleaseRange(uint8_t* base)
+{
+    if (base == nullptr) return;
+#ifdef TEZ_PLATFORM_WINDOWS
+    VirtualFree(base, 0, MEM_RELEASE);
+#else
+    munmap(base, kReserveSize);
+#endif
+}
+
+} // namespace
+
 Chunk::Chunk(size_t capacity)
-    : _capacity(capacity)
+    : _capacity(RoundToCommit(capacity))
     , _offset(0)
     , _rawInitialSize(capacity)
 #ifdef TEZ_ENABLE_MEMORY_STATS
@@ -16,12 +69,15 @@ Chunk::Chunk(size_t capacity)
     , _allocationCount(0)
     , _rawAllocated(0)
 #endif
-{ _buffer = new uint8_t[_capacity]; }
+{
+    _buffer = ReserveRange();
+    CommitRange(_buffer, _capacity);
+}
 
 Chunk::~Chunk()
 {
-    delete[] _buffer;
-    delete[] _rawBuffer;
+    ReleaseRange(_buffer);
+    ReleaseRange(_rawBuffer);
 }
 
 void Chunk::Resize(size_t newCapacity)
@@ -30,13 +86,8 @@ void Chunk::Resize(size_t newCapacity)
 
     if (newCapacity <= _capacity) return;
 
-    uint8_t* newBuffer  = new uint8_t[newCapacity];
-    size_t currentUsage = _offset.load(std::memory_order_relaxed);
-
-    if (_buffer && currentUsage > 0) { std::memcpy(newBuffer, _buffer, currentUsage); }
-    delete[] _buffer;
-
-    _buffer   = newBuffer;
+    newCapacity = RoundToCommit(newCapacity);
+    CommitRange(_buffer, newCapacity);
     _capacity = newCapacity;
 }
 
@@ -78,8 +129,9 @@ RawHandle Chunk::AllocateRaw(size_t size, size_t alignment)
 
     if (!_rawBuffer)
     {
-        _rawBuffer   = new uint8_t[_rawInitialSize];
-        _rawCapacity = _rawInitialSize;
+        _rawBuffer   = ReserveRange();
+        _rawCapacity = RoundToCommit(_rawInitialSize);
+        CommitRange(_rawBuffer, _rawCapacity);
         _rawFreeList.push_back({0, _rawCapacity});
     }
 
@@ -120,11 +172,8 @@ void Chunk::GrowRaw(size_t newCapacity)
 {
     if (newCapacity <= _rawCapacity) { return; }
 
-    uint8_t* newBuffer = new uint8_t[newCapacity];
-    if (_rawBuffer && _rawCapacity > 0) { std::memcpy(newBuffer, _rawBuffer, _rawCapacity); }
-    delete[] _rawBuffer;
-
-    _rawBuffer = newBuffer;
+    newCapacity = RoundToCommit(newCapacity);
+    CommitRange(_rawBuffer, newCapacity);
     InsertRawFreeSpan(_rawCapacity, newCapacity - _rawCapacity);
     _rawCapacity = newCapacity;
 }
