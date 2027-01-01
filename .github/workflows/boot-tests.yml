@@ -93,9 +93,16 @@ jobs:
           cmake --preset windows-x64-gcc-debug
           cmake --build Build/windows-x64-gcc-debug
 
-      # No GPU here: Mesa's lavapipe driver runs Vulkan on the CPU.
-      - name: Boot tests
+      # No GPU here: Mesa's lavapipe driver runs Vulkan on the CPU. The runner is
+      # elevated, and the Vulkan loader ignores VK_DRIVER_FILES and VK_ADD_LAYER_PATH
+      # in elevated processes, so register both files the way an installer would.
+      - name: Register the software Vulkan driver and validation layer
         run: |
-          export VK_DRIVER_FILES="$(cygpath -w "$(ls /ucrt64/share/vulkan/icd.d/lvp_icd*.json | head -n 1)")"
-          export VK_ADD_LAYER_PATH="$(cygpath -w "$(dirname "$(find /ucrt64 -name 'VkLayer_khronos_validation.json' | head -n 1)")")"
-          ctest --test-dir Build/windows-x64-gcc-debug --output-on-failure
+          export MSYS2_ARG_CONV_EXCL="*"
+          driver="$(cygpath -w "$(ls /ucrt64/share/vulkan/icd.d/lvp_icd*.json | head -n 1)")"
+          layer="$(cygpath -w "$(find /ucrt64 -name 'VkLayer_khronos_validation.json' | head -n 1)")"
+          reg.exe add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$driver" /t REG_DWORD /d 0 /f
+          reg.exe add 'HKLM\SOFTWARE\Khronos\Vulkan\ExplicitLayers' /v "$layer" /t REG_DWORD /d 0 /f
+
+      - name: Boot tests
+        run: ctest --test-dir Build/windows-x64-gcc-debug --output-on-failure
